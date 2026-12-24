@@ -8,12 +8,18 @@ You need Home Assistant 2026.10.4 or later and an [Aniwaffle API key](https://an
 
 ## Install
 
-1. In Home Assistant, open **Settings** › **Marketplace**. On versions before 2026.11, open **HACS**.
-2. Add `https://github.com/NaryaAI/ha-aniwaffle` as a custom repository of the type **Integration**. You can skip this step when a search for `Aniwaffle` already finds it.
-3. Open **Aniwaffle** and select **Install** (**Download** in HACS).
-4. Restart Home Assistant if it asks you to.
+**Home Assistant 2026.11 or later:**
 
-To install by hand, copy `custom_components/aniwaffle` into the `custom_components` folder of your configuration and restart.
+1. Open **Settings** › **Marketplace**. The first time, it asks you to accept a notice about community projects.
+2. Search for `Aniwaffle`. If it is not in the catalog, select **Add from link** and enter `https://github.com/NaryaAI/ha-aniwaffle`. Repositories added this way need a GitHub account: the Marketplace shows a code that you confirm on GitHub.
+3. Open **Aniwaffle** and select **Install**. The setup opens right after it.
+
+**Home Assistant 2026.10, with [HACS](https://hacs.xyz) already installed:**
+
+1. In HACS, open the menu, select **Custom repositories**, and add `https://github.com/NaryaAI/ha-aniwaffle` with the type **Integration**.
+2. Open **Aniwaffle**, select **Download**, and restart Home Assistant.
+
+**By hand:** copy `custom_components/aniwaffle` into the `custom_components` folder of your configuration and restart.
 
 ## Set up
 
@@ -38,6 +44,8 @@ data:
   message: The bath is ready.
 ```
 
+In Japanese it is the same, only the message changes: `message: お風呂が沸いたよ。` You do not need `language`, whatever the language of your Home Assistant is. If you set it, only `en` and `ja` are accepted. If you rename the entity, change `tts.aniwaffle` in your automations too.
+
 To use another voice or model for one message, add its name or ID:
 
 ```yaml
@@ -48,19 +56,20 @@ To use another voice or model for one message, add its name or ID:
 
 **In a voice assistant:** open **Settings** › **Voice assistants**, select your assistant and choose **Aniwaffle** under **Text-to-speech**. The assistant keeps the voice you choose there, also when you change the voice of the integration later. Home Assistant offers Aniwaffle only to assistants whose language is English or Japanese, so if yours uses another language, add an assistant in one of these two.
 
-**Emotions and sounds:** write tags into the message, for example `<happy>Welcome home!</happy>` or `[laughing]`. See [emotion and sound tags](https://aniwaffle.com/docs/emotion-tags). Close every tag you open, and open at most 8 at the same time.
+**Emotions and sounds:** write tags into the message, for example `<happy>Welcome home!</happy>` or `[laughing]`. See [emotion and sound tags](https://aniwaffle.com/docs/emotion-tags). Close every tag you open, the last one first. You can put one delivery inside one emotion, `<happy><whispering>Guess what!</whispering></happy>`, but not two emotions inside each other. With the Stereo model, a position goes around both.
 
 **Brackets:** `[`, `<` and `\` that do not belong to a tag are spoken as text, for example `Press [enter]`. To speak the name of a tag itself, put a backslash before it: `\[laughing]`. In YAML, use single quotes then: `message: 'He wrote \[laughing].'`
 
-**Replies of language models:** thinking in `<think>` at the start of a reply is not spoken. A Markdown link is spoken without its address.
+**Replies of language models:** thinking in `<think>` at the start of a reply is not spoken. A simple Markdown link, `[our page](https://example.org)`, is spoken without its address. Other addresses, also links whose address contains brackets, are sent and spoken as they are.
 
 ## Good to know
 
-- The message is sent to `aniwaffle.com` to be spoken, together with the name and version of this integration. No other data of your home is sent, and no other host is used.
-- Home Assistant keeps the API key in readable form in its configuration folder, like the keys of other integrations. Protect that folder and its backups. When a message cannot be spoken, the beginning of the message appears in the log.
-- Every new message uses credits of your API key. Home Assistant plays an announcement again without a new request while it is in its cache. That depends on the cache settings of Home Assistant and of the action, and on the voice and model being the same.
-- Long messages are sent in parts of at most 500 characters, cut at the end of a sentence. A single sentence that is longer is cut at a pause, a space or, without any, inside a word.
-- Changing or removing the integration stops what it is saying.
+- Only `aniwaffle.com` is contacted. It gets the message, your API key, the voice, the model and the audio format, and the name and version of this integration. No other data of your home is sent.
+- Home Assistant keeps the API key in readable form in its configuration folder, like the keys of other integrations. Protect that folder and its backups. When a message cannot be spoken, its beginning can appear in the log.
+- New speech made by Aniwaffle uses credits of your API key. Speech that Home Assistant still has in its cache, and speech of other engines, does not. The cache depends on the settings of Home Assistant and of the action, and on the message, the voice and the model being the same.
+- When an answer gets lost, the same message is asked for again without a second charge, also when you repeat it later. This ends after 23 hours, and when Home Assistant restarts or the integration is reloaded.
+- A long message is sent in parts of at most 500 characters, cut at the end of a sentence. A single sentence that is longer is cut at a pause, a space or, without any, inside a word. If a later part is refused, the earlier ones have been charged, and repeating the message charges them again.
+- Changing the settings or removing the integration cancels speech that is not finished. Audio that a player already has can go on.
 - New voices of your workspace appear after you select **Reload** in the menu of the integration.
 - Check the license of a voice before you publish or sell audio made with it.
 
@@ -70,14 +79,15 @@ Look in **Settings** first. A refused key, missing credits or a deleted voice sh
 
 | Reason | What to do |
 | --- | --- |
-| "is never closed" or "tags are open" | Correct the [tags](https://aniwaffle.com/docs/emotion-tags) in the message. |
+| "Check the tag" or "tags are open" | Correct the [tags](https://aniwaffle.com/docs/emotion-tags) in the message. |
 | "does not match any voice" | Choose another voice, or correct its name. |
 | "Could not reach Aniwaffle" | Check the internet connection of Home Assistant. |
 | "did not answer within" | Try again later. A part of a message is given up after 120 seconds. |
+| "may already have been charged" | The first result cannot be fetched any more. Repeating the message makes new speech, which is charged. |
 
 ## Remove
 
-Open the page of the integration, select **Delete** in the menu, then remove it in the Marketplace.
+Open the page of the integration, select **Delete** in the menu. Then uninstall it in the Marketplace or in HACS, or delete the folder you copied, and restart Home Assistant.
 
 ## Development
 

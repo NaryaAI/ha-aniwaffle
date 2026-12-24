@@ -10,7 +10,7 @@ import sys
 
 import pytest
 
-from custom_components.aniwaffle.text import TagError, async_requests, speech_text, split_long
+from custom_components.aniwaffle.text import TagError, async_requests, split_long
 from homeassistant.core import HomeAssistant
 
 
@@ -96,7 +96,7 @@ async def test_tags(hass: HomeAssistant, chunks: list[str], expected: list[str])
     [
         # Thinking at the start is dropped, also nested, repeated and without an end.
         ("<think>plan</think>Hi", "Hi"),
-        ("\n<THINKING>plan</Thinking>\nHi", "\nHi"),
+        ("\n<THINKING>plan</Thinking>\nHi", "Hi"),
         ('<think id="x">a<think>b</think>c</think>Hi', "Hi"),
         ("<think>a</think><think>b</think>Hi", "Hi"),
         ("<think>plan", ""),
@@ -122,12 +122,12 @@ async def test_tags(hass: HomeAssistant, chunks: list[str], expected: list[str])
         ("<b>5 < 6</b> List<I>", r"\<b>5 \< 6\</b> List\<I>"),
         ("<Happy>Hi", r"\<Happy>Hi"),
         (r"C:\temp", r"C:\\temp"),
-        ("**Bold** `code`", "**Bold** `code`"),
+        ("**Bold** `code`", "Bold `code`"),
     ],
 )
-def test_speech_text(text: str, expected: str) -> None:
+async def test_what_is_spoken(hass: HomeAssistant, text: str, expected: str) -> None:
     """No word is lost, no tag is unknown to the API."""
-    assert speech_text(text) == expected
+    assert await _requests(hass, _stream(text)) == ([expected] if expected else [])
 
 
 async def test_chunks_do_not_change_the_text(hass: HomeAssistant) -> None:
@@ -148,9 +148,11 @@ async def test_chunks_do_not_change_the_text(hass: HomeAssistant) -> None:
     ("text", "key"),
     [
         ("It is fine. Now " + "<happy>" * 9 + "okay" + "</happy>" * 9, "too_many_tags"),
-        ("It is fine. Now <happy>never closed.", "tag_not_closed"),
-        ("<happy><sad>Wrong order.</happy></sad>", "tag_not_closed"),
-        ("<sad>" + "Never closed. " * 100, "tag_not_closed"),
+        ("It is fine. Now <happy>never closed.", "wrong_tag"),
+        ("<happy><sad>Wrong order.</happy></sad>", "wrong_tag"),
+        ("<happy><sad>Wrong inside.</happy></sad></happy>", "wrong_tag"),
+        ("<sad>" + "Never closed. " * 100, "wrong_tag"),
+        ("It is fine. " * 200 + "Nothing to close.</sad>", "wrong_tag"),
     ],
 )
 async def test_tags_that_cannot_be_spoken(hass: HomeAssistant, text: str, key: str) -> None:
@@ -158,6 +160,13 @@ async def test_tags_that_cannot_be_spoken(hass: HomeAssistant, text: str, key: s
     with pytest.raises(TagError) as error:
         await anext(async_requests(hass, _stream(text)))
     assert error.value.key == key
+
+
+async def test_long_text_without_a_sentence_end(hass: HomeAssistant) -> None:
+    """It is spoken in parts, and no word is cut or lost."""
+    text = " ".join(f"word{number}" for number in range(2000))
+    for chunks in ([text], [text[i : i + 7] for i in range(0, len(text), 7)]):
+        assert " ".join(await _requests(hass, _stream(*chunks))) == text
 
 
 async def test_stops_reading_when_closed(hass: HomeAssistant) -> None:
@@ -206,6 +215,7 @@ def test_split_long_closes_and_opens_tags() -> None:
         "<happy>" * 8 + "とても😀" * 300 + "</happy>" * 8,
         # The limit falls between the last word and its closing tag, and after an opening one.
         "<sad>" + "a" * 490 + " " * 600 + "</sad> b",
+        "a" * 480 + "<sad> " + "b" * 50 + "</sad>",
         "a" * 492 + "<sad>b</sad>" * 50,
         ("a" * 90 + r"\[") * 30,
         "[laughing]" * 200,
@@ -244,13 +254,28 @@ async def stream(*chunks):
         yield chunk
 
 async def run(*chunks):
-    start = time.perf_counter()
+    # The time of this process, so that a busy machine does not count.
+    start = last = time.process_time()
+    longest = 0
+
+    async def heartbeat():
+        nonlocal last, longest
+        while True:
+            await asyncio.sleep(0)
+            now = time.process_time()
+            longest = max(longest, now - last)
+            last = now
+
+    beat = asyncio.create_task(heartbeat())
+    await asyncio.sleep(0)
     try:
         pieces = [piece async for piece in text.async_requests(Hass(), stream(*chunks))]
         result = max(map(len, pieces), default=0)
     except text.TagError as err:
         result = err.key
-    return result, time.perf_counter() - start
+    await asyncio.sleep(0)
+    beat.cancel()
+    return result, time.process_time() - start, longest
 
 async def main():
     tags = "<happy>" * 34 + "okay" + "</happy>" * 34
@@ -259,7 +284,8 @@ async def main():
              '[a](b "', "\\\\", "\\\\[", " ", "a. ", "<sad>a</sad>"]
     cases += [[(unit * 65536)[:65536]] for unit in units]
     cases += [["<think>"] + [unit] * 20000 for unit in ("a", "<", "< ")]
-    cases += [["["] + ["a"] * 20000]
+    cases += [["["] + ["a"] * 20000, ["*" * 50000], ["Okay. " + "*" * 50000]]
+    cases += [["Okay. " * 50000]]
     print(json.dumps([await run(*case) for case in cases]))
 
 asyncio.run(main())
@@ -278,6 +304,8 @@ def test_worst_cases_end() -> None:
     )
     assert child.returncode == 0, child.stderr
     results = json.loads(child.stdout)
-    assert [result for result, _ in results[:3]] == ["too_many_tags", "tag_not_closed", 500]
-    assert all(isinstance(result, str) or result <= 500 for result, _ in results)
-    assert max(seconds for _, seconds in results) < 5
+    assert [result for result, *_ in results[:3]] == ["too_many_tags", "wrong_tag", 500]
+    assert all(isinstance(result, str) or result <= 500 for result, *_ in results)
+    assert max(seconds for _, seconds, _ in results) < 5
+    # Everything else in Home Assistant waits that long.
+    assert max(longest for *_, longest in results) < 0.1

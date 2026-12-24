@@ -8,7 +8,7 @@
           "api_key": "APIキー"
         },
         "data_description": {
-          "api_key": "awp_で始まります。Home Assistantが話す音声は、すべてこのキーのクレジットを使います。"
+          "api_key": "awp_で始まります。このキーでAniwaffleの音声を新しく生成すると、クレジットを消費します。"
         }
       },
       "speech": {
@@ -48,7 +48,8 @@
       "invalid_auth": "このAPIキーは使えません。最後までコピーできているか確認してください。",
       "cannot_connect": "Aniwaffleに接続できません。Home Assistantのインターネット接続を確認してください。",
       "api_error": "Aniwaffleからの応答：{detail}",
-      "no_voices": "このワークスペースには、音声合成に使えるボイスがありません。"
+      "no_voices": "このワークスペースには、音声合成に使えるボイスがありません。",
+      "no_models": "Aniwaffleから使用できるモデルが返されませんでした。しばらくしてからもう一度お試しください。"
     },
     "abort": {
       "already_configured": "このAPIキーは設定済みです。",
@@ -74,13 +75,14 @@
       "invalid_auth": "APIキーが使えません。統合のメニューの「再設定」から変更してください。",
       "cannot_connect": "Aniwaffleに接続できません。Home Assistantのインターネット接続を確認してください。",
       "api_error": "Aniwaffleからの応答：{detail}",
-      "no_voices": "このワークスペースには、音声合成に使えるボイスがありません。"
+      "no_voices": "このワークスペースには、音声合成に使えるボイスがありません。",
+      "no_models": "Aniwaffleから使用できるモデルが返されませんでした。しばらくしてからもう一度お試しください。"
     }
   },
   "issues": {
     "speech_refused": {
       "title": "Aniwaffleが話せません",
-      "description": "直前のメッセージは再生されませんでした。Aniwaffleからの応答：\n\n{detail}\n\n再び話せるようになると、このメッセージは自動で消えます。"
+      "description": "直前のメッセージを最後まで話せませんでした。Aniwaffleからの応答：\n\n{detail}\n\n再び話せるようになると、このメッセージは自動で消えます。"
     }
   },
   "exceptions": {
@@ -93,8 +95,11 @@
     "too_many_tags": {
       "message": "Aniwaffleはこのメッセージを話せませんでした：同時に開いているタグが{limit}個を超えています。"
     },
-    "tag_not_closed": {
-      "message": "Aniwaffleはこのメッセージを話せませんでした：タグ{tag}が閉じられていないか、閉じる順序が違います。"
+    "wrong_tag": {
+      "message": "Aniwaffleはこのメッセージを話せませんでした。タグ{tag}を確認してください。開いたタグは最後に開いたものから順に閉じ、間に言葉を入れてください。"
+    },
+    "tags_late": {
+      "message": "Aniwaffleはこのメッセージの途中で止まりました。送信済みの部分にはクレジットが消費されている可能性があります。{detail}"
     },
     "stopped": {
       "message": "話している途中で、Aniwaffleが削除されたか設定が変更されました。"

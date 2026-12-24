@@ -3,7 +3,6 @@
 import asyncio
 from collections import deque
 from collections.abc import AsyncGenerator, AsyncIterable, Iterator
-from contextlib import aclosing
 import re
 from typing import TYPE_CHECKING
 
@@ -19,10 +18,11 @@ MAX_CHARS = 500
 # while earlier audio is playing, because longer text sounds more coherent.
 REQUEST_CHARS = (100, 250, MAX_CHARS)
 
-# The API allows three. Every open tag is repeated in each piece of a long text.
+# A limit of our own: every open tag is repeated in each piece of a long text. The API allows
+# one position around one emotion around one delivery, and refuses the rest itself.
 MAX_OPEN_TAGS = 8
 
-# Sentences are searched in steps, so a very long message does not block Home Assistant.
+# A message is read in steps, so a very long one does not block Home Assistant.
 _STEP_CHARS = 1000
 # The start of a link or a thinking tag is held back up to this length.
 _MAX_HELD_CHARS = 2000
@@ -68,36 +68,48 @@ class TagError(Exception):
 
 async def async_requests(hass: HomeAssistant, message: AsyncIterable[str]) -> AsyncGenerator[str]:
     """Yield the text of each request while the message is still being written."""
-    sentences: deque[str] = deque()
+    chunks: list[str] = []
     changed = asyncio.Event()
-    done = False
-    error: Exception | None = None
 
     async def read() -> None:
-        nonlocal done, error
         try:
-            async with aclosing(_sentences(message)) as found:
-                async for sentence in found:
-                    sentences.append(sentence)
-                    changed.set()
-        except Exception as err:  # Raised again below.
-            error = err
+            async for chunk in message:
+                chunks.append(chunk)
+                changed.set()
+                if len(chunks) >= _STEP_CHARS:
+                    await asyncio.sleep(0)
         finally:
-            done = True
             changed.set()
 
     reader = hass.async_create_background_task(read(), "aniwaffle_read_message")
+    found = _Sentences()
+    sentences: deque[str] = deque()
+    number = 0
+    is_read = False
     try:
-        number = 0
-        while True:
-            while not sentences and not done:
+        while sentences or not is_read:
+            while not (chunks or sentences or reader.done()):
                 changed.clear()
                 await changed.wait()
-            # A message that is wrong from the start is not spoken in part.
-            if error and (number == 0 or not sentences):
-                raise error
-            if not sentences:
-                break
+            if chunks or (reader.done() and not is_read):
+                # All that is ready is checked together, before a part of it costs money.
+                is_read = reader.done()
+                if is_read:
+                    reader.result()  # Raises the error of a message that broke off.
+                text = "".join(chunks)
+                chunks.clear()
+                try:
+                    sentences += await found.add(text, is_last=is_read)
+                except TagError as err:
+                    if not number:
+                        raise
+                    raise TagError(
+                        "tags_late",
+                        f"{err}. The part already sent may have been charged",
+                        detail=str(err),
+                    ) from err
+                continue
+            await asyncio.sleep(0)
             limit = REQUEST_CHARS[min(number, len(REQUEST_CHARS) - 1)]
             parts = [sentences.popleft()]
             size = _size(parts[0])
@@ -115,42 +127,53 @@ async def async_requests(hass: HomeAssistant, message: AsyncIterable[str]) -> As
         await asyncio.wait([reader])
 
 
-async def _sentences(message: AsyncIterable[str]) -> AsyncGenerator[str]:
-    """Yield sentences. One that opens a paired tag stays together until the tag closes."""
-    detector = SentenceBoundaryDetector()
-    spans = _Spans()
-    async for text in _speech(message):
-        for start in range(0, len(text), _STEP_CHARS):
-            for sentence in detector.add_chunk(text[start : start + _STEP_CHARS]):
-                for ready in spans.add(sentence):
-                    yield ready
-            if len(text) > _STEP_CHARS:
-                await asyncio.sleep(0)
-    for ready in spans.add(detector.finish()):
-        yield ready
-    spans.finish()
+class _Sentences:
+    """Turns a message into sentences for the API.
 
-
-async def _speech(message: AsyncIterable[str]) -> AsyncGenerator[str]:
-    """Yield what `speech_text` returns for the whole message, as early as possible."""
-    thinking = _Thinking()
-    text = ""
-    async for chunk in message:
-        ready, text = _escape(text + thinking.feed(chunk), more=True)
-        if ready:
-            yield ready
-    yield _escape(text + thinking.finish())[0]
-
-
-def speech_text(text: str) -> str:
-    """Return what is sent for a text.
-
-    The API refuses a text with an unknown tag. So thinking at the start is dropped, a Markdown
-    link keeps its words, and every `[`, `<` or `\\` that is not a Waffle tag or already escaped
-    is escaped, to be spoken.
+    The API refuses a text with an unknown tag. So thinking at the start is dropped, a simple
+    Markdown link keeps its words, and every `[`, `<` or `\\` that is not a Waffle tag or already
+    escaped is escaped, to be spoken.
     """
-    thinking = _Thinking()
-    return _escape(thinking.feed(text) + thinking.finish())[0]
+
+    def __init__(self) -> None:
+        self._thinking = _Thinking()
+        self._detector = SentenceBoundaryDetector()
+        self._spans = _Spans()
+        self._unfinished = ""
+        self._word = ""
+        self._waiting = 0
+
+    async def add(self, text: str, *, is_last: bool) -> list[str]:
+        """Return the sentences that are complete, or raise if one of their tags is wrong."""
+        ready = []
+        for start in range(0, len(text), _STEP_CHARS):
+            step = self._unfinished + self._thinking.feed(text[start : start + _STEP_CHARS])
+            step, self._unfinished = _escape(step, more=True)
+            ready += self._split(step)
+            await asyncio.sleep(0)
+        if is_last:
+            ready += self._split(_escape(self._unfinished + self._thinking.finish())[0])
+            ready += self._spans.add(self._detector.finish() or self._word)
+            self._spans.finish()
+        for sentence in ready:
+            if _size(sentence) > MAX_CHARS:
+                for _ in split_long(sentence):  # Raises if there is no place to cut.
+                    await asyncio.sleep(0)
+        return ready
+
+    def _split(self, text: str) -> list[str]:
+        text = self._word + text
+        self._word = ""
+        found = list(self._detector.add_chunk(text))
+        self._waiting = 0 if found else self._waiting + len(text)
+        if self._waiting > _STEP_CHARS:
+            # No sentence is this long. The detector gets slow when it holds much more.
+            self._waiting = 0
+            words = self._detector.finish().rsplit(maxsplit=1)
+            if len(words) == 2:  # The last word may go on in the next text.
+                self._word = words.pop() + (" " if text[-1:].isspace() else "")
+            found += words
+        return [ready for sentence in found for ready in self._spans.add(sentence)]
 
 
 def _escape(text: str, *, more: bool = False) -> tuple[str, str]:
@@ -245,7 +268,7 @@ class _Spans:
     def finish(self) -> None:
         """Refuse a tag that was never closed, before a part of its text is spoken."""
         if self._tags:
-            raise _never_closed(self._tags[-1])
+            raise _wrong_tag(f"<{self._tags[-1]}>")
 
     def _take(self) -> list[str]:
         if self._tags:
@@ -274,6 +297,7 @@ def split_long(text: str, limit: int = MAX_CHARS) -> Iterator[str]:
         size = 0
         end = start
         previous = ""
+        is_empty = False
         open_tags = list(tags)
         # By preference: where to cut, the size up to there, and the tags that are open there.
         cuts: dict[int, tuple[int, int, list[str]]] = {}
@@ -284,14 +308,17 @@ def split_long(text: str, limit: int = MAX_CHARS) -> Iterator[str]:
                 break
             # A cut between two tags would leave a pair without words, which is refused.
             tag = _SPAN_TAG.fullmatch(token.group())
-            opens = tag is not None and tag["name"] is not None and not tag["closing"]
-            if not opens and not _CLOSING_TAGS.match(text, token.end()):
+            if tag is not None and tag["name"] is not None:
+                is_empty = not tag["closing"]
+            elif not token.group().isspace():
+                is_empty = False
+            if not is_empty and not _CLOSING_TAGS.match(text, token.end()):
                 end = token.end()
                 cuts[_cut_rank(previous, token.group())] = (end, size, list(open_tags))
             previous = token.group()
         if not cuts:
             # Only a long run of tags without words between them has no place for a cut.
-            raise _never_closed(next(tag["name"] for tag in _SPAN_TAG.finditer(text, start)))
+            raise _wrong_tag(next(tag.group() for tag in _SPAN_TAG.finditer(text, start)))
         # A cut near the start would leave many tiny requests.
         cut, size, tags = next(
             cuts[rank] for rank in sorted(cuts) if cuts[rank][0] - start >= (end - start) // 3
@@ -323,7 +350,7 @@ def _closing(tags: list[str]) -> str:
 
 
 def _track(text: str, tags: list[str]) -> None:
-    """Update the list of open tags, and refuse too many of them."""
+    """Update the list of open tags. Refuse too many, and one that closes nothing."""
     for match in _SPAN_TAG.finditer(text):
         name = match["name"]
         if name is None:  # An escaped character.
@@ -332,6 +359,8 @@ def _track(text: str, tags: list[str]) -> None:
             tags.append(name)
         elif tags and tags[-1] == name:
             tags.pop()
+        else:
+            raise _wrong_tag(match.group())
         if len(tags) > MAX_OPEN_TAGS:
             raise TagError(
                 "too_many_tags",
@@ -340,11 +369,11 @@ def _track(text: str, tags: list[str]) -> None:
             )
 
 
-def _never_closed(tag: str) -> TagError:
+def _wrong_tag(tag: str) -> TagError:
     return TagError(
-        "tag_not_closed",
-        f"The tag <{tag}> is never closed, or tags are closed in the wrong order",
-        tag=f"<{tag}>",
+        "wrong_tag",
+        f"Check the tag {tag}: close every tag you open, the last one first, with words between",
+        tag=tag,
     )
 
 

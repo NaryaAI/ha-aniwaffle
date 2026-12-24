@@ -16,7 +16,7 @@ from custom_components.aniwaffle.api import (
     AniwaffleError,
 )
 
-MONO = {"X-Audio-Channels": "1"}
+from .conftest import MONO, STEREO
 
 
 class Response:
@@ -127,16 +127,115 @@ async def test_lost_connection_is_tried_again() -> None:
     assert str(error.value) == "Could not reach Aniwaffle (ClientError)"
 
 
-async def test_lost_result_is_not_paid_twice() -> None:
-    """After a 410 only the user can start again."""
-    waffle = client(
-        problem(429, retryable=True, detail="Busy."),
-        problem(410, code="idempotency_result_unavailable", retryable=False, detail="Gone."),
-    )
-    with pytest.raises(AniwaffleError, match=r"Gone\. The message may already have been charged\."):
+def keys_of(waffle: AniwaffleClient) -> list[str]:
+    """Return the idempotency key of every call."""
+    return [call["headers"]["Idempotency-Key"] for call in waffle._session.calls]
+
+
+GONE = {"code": "idempotency_result_unavailable", "detail": "Gone."}
+LOST = aiohttp.ClientError()
+RUNNING = Response(
+    409,
+    json.dumps({"code": "idempotency_in_progress", "retryable": True}).encode(),
+    {"Retry-After": "2"},
+)
+
+
+class Broken(Response):
+    """The connection breaks while the body is read."""
+
+    async def iter_chunked(self, _: int) -> AsyncGenerator[bytes]:
+        """Break after the first part."""
+        yield self._body
+        raise aiohttp.ClientPayloadError
+
+
+@pytest.mark.parametrize(
+    ("answer", "detail"),
+    [
+        (problem(410, **GONE), r"Gone\."),
+        (problem(410, **GONE, retryable=True), r"Gone\."),
+        (Response(410, b"<html>"), "is gone\\."),
+        (Response(410, b"[]", {"Retry-After": "1"}), "is gone\\."),
+        (Broken(410, b'{"detail":'), "is gone\\."),
+    ],
+)
+async def test_lost_result_is_not_paid_twice(answer: Response, detail: str) -> None:
+    """After a 410 only the user can start again, and knows what it may cost."""
+    waffle = client(problem(429, retryable=True), answer, Response(200, b"\0\0", MONO))
+    with pytest.raises(AniwaffleError, match=f"{detail} The message may already have been charged"):
         await waffle.speak("Hi", "voice", "model")
-    first, second = (call["headers"]["Idempotency-Key"] for call in waffle._session.calls)
+    await waffle.speak("Hi", "voice", "model")
+    first, second, other = keys_of(waffle)
+    assert first == second != other
+
+
+@pytest.mark.parametrize(
+    "answers",
+    [
+        [LOST] * 3,
+        [LOST, RUNNING, RUNNING],
+        [LOST, LOST, problem(429, retryable=False)],
+        [Response(502, b"<html>")] * 3,
+        [Broken(200, b"\0\0", MONO)] * 3,
+    ],
+)
+async def test_same_line_after_a_lost_answer(answers: list[Response | Exception]) -> None:
+    """Asked again, it is the same request for the API: one key, one charge."""
+    waffle = client(*answers, Response(200, b"\0\0", MONO))
+    with pytest.raises(AniwaffleError):
+        await waffle.speak("Hi", "voice", "model")
+    await waffle.speak("Hi!", "voice", "model")
+    await waffle.speak("Hi", "voice", "model")
+    await waffle.speak("Hi", "voice", "model")
+    *lost, other_text, again, after_success = keys_of(waffle)
+    assert len(lost) == 3 and {*lost} == {again}
+    assert len({other_text, again, after_success}) == 3
+
+
+async def test_same_line_after_a_cancel() -> None:
+    """The request may have been accepted before the player left."""
+    waffle = client(None, Response(200, b"\0\0", MONO))
+    speaking = asyncio.create_task(waffle.speak("Hi", "voice", "model"))
+    await asyncio.sleep(0)
+    speaking.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await speaking
+    await waffle.speak("Hi", "voice", "model")
+    first, second = keys_of(waffle)
     assert first == second
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        problem(400, code="invalid_voice"),
+        problem(409, code="idempotency_conflict"),
+        problem(500, retryable=False),
+    ],
+)
+async def test_refusal_ends_the_key(answer: Response) -> None:
+    """The API has answered, so the next request is a new one."""
+    waffle = client(answer, Response(200, b"\0\0", MONO))
+    with pytest.raises(AniwaffleError):
+        await waffle.speak("Hi", "voice", "model")
+    await waffle.speak("Hi", "voice", "model")
+    assert len({*keys_of(waffle)}) == 2
+
+
+async def test_open_keys_have_a_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """In number, and in time: the API would answer 410 to an old one."""
+    monkeypatch.setattr(api, "ATTEMPTS", 1)
+    waffle = client(LOST)
+    for number in range(api.MAX_KEYS + 1):
+        with pytest.raises(AniwaffleConnectionError):
+            await waffle.speak(str(number), "voice", "model")
+    assert len(waffle._open_keys) == api.MAX_KEYS
+    assert ("0", "voice", "model") not in waffle._open_keys
+    monkeypatch.setattr(api, "KEY_SECONDS", -1)
+    with pytest.raises(AniwaffleConnectionError):
+        await waffle.speak("1", "voice", "model")
+    assert keys_of(waffle)[1] != keys_of(waffle)[-1]
 
 
 @pytest.mark.parametrize(
@@ -144,10 +243,16 @@ async def test_lost_result_is_not_paid_twice() -> None:
     [
         (b"", MONO),
         (b"\0\0\0", MONO),
-        (b"\0\0", {"X-Audio-Channels": "2"}),
+        (b"\0\0", STEREO),
         (b"\0\0", {}),
-        (b"\0\0", {"X-Audio-Channels": "two"}),
-        (b"\0\0", {"X-Audio-Channels": "6"}),
+        (b"\0\0", {**MONO, "X-Audio-Channels": "two"}),
+        (b"\0\0", {**MONO, "Content-Type": "audio/pcm", "X-Audio-Channels": "6"}),
+        (b"\0\0", {**MONO, "X-Audio-Channels": ""}),
+        (b"\0\0", {name: MONO[name] for name in ("Content-Type", "X-Audio-Channels")}),
+        (b"\0\0", {name: MONO[name] for name in ("X-Audio-Format", "X-Audio-Channels")}),
+        (b"\0\0", {**MONO, "Content-Type": "audio/mpeg"}),
+        (b"\0\0", {**MONO, "Content-Type": "audio/pcm; rate=24000; channels=1"}),
+        (b"\0\0\0\0", {**MONO, "Content-Type": "audio/pcm;rate=48000;channels=2"}),
         (b"\0\0", {**MONO, "X-Audio-Format": "pcm_24000"}),
         (b"{}", {**MONO, "Content-Type": "application/json"}),
         (b"<html>", {**MONO, "Content-Type": "text/html"}),

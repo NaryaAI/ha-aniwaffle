@@ -8,7 +8,7 @@
           "api_key": "API key"
         },
         "data_description": {
-          "api_key": "Starts with awp_. Everything Home Assistant says uses the credits of this key."
+          "api_key": "Starts with awp_. New speech made by Aniwaffle uses the credits of this key."
         }
       },
       "speech": {
@@ -48,7 +48,8 @@
       "invalid_auth": "Aniwaffle does not accept this API key. Check that you copied all of it.",
       "cannot_connect": "Could not reach Aniwaffle. Check the internet connection of Home Assistant.",
       "api_error": "Aniwaffle answered: {detail}",
-      "no_voices": "This workspace has no voices for text-to-speech."
+      "no_voices": "This workspace has no voices for text-to-speech.",
+      "no_models": "Aniwaffle returned no usable models. Try again later."
     },
     "abort": {
       "already_configured": "This API key is already set up.",
@@ -74,13 +75,14 @@
       "invalid_auth": "Aniwaffle does not accept the API key. Change it in the menu of the integration, under Reconfigure.",
       "cannot_connect": "Could not reach Aniwaffle. Check the internet connection of Home Assistant.",
       "api_error": "Aniwaffle answered: {detail}",
-      "no_voices": "This workspace has no voices for text-to-speech."
+      "no_voices": "This workspace has no voices for text-to-speech.",
+      "no_models": "Aniwaffle returned no usable models. Try again later."
     }
   },
   "issues": {
     "speech_refused": {
       "title": "Aniwaffle cannot speak",
-      "description": "The last message was not spoken. Aniwaffle answered:\n\n{detail}\n\nThis message goes away by itself when speech works again."
+      "description": "The last message could not be finished. Aniwaffle answered:\n\n{detail}\n\nThis message goes away by itself when speech works again."
     }
   },
   "exceptions": {
@@ -93,8 +95,11 @@
     "too_many_tags": {
       "message": "Aniwaffle could not speak this message: more than {limit} tags are open at the same time."
     },
-    "tag_not_closed": {
-      "message": "Aniwaffle could not speak this message: the tag {tag} is never closed, or tags are closed in the wrong order."
+    "wrong_tag": {
+      "message": "Aniwaffle could not speak this message. Check the tag {tag}: close every tag you open, the last one first, with words between."
+    },
+    "tags_late": {
+      "message": "Aniwaffle stopped in the middle of this message. The part already sent may have been charged. {detail}"
     },
     "stopped": {
       "message": "Aniwaffle was removed or its settings changed while it was speaking."

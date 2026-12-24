@@ -3,9 +3,11 @@
 import asyncio
 from collections import Counter
 from collections.abc import Mapping
+from contextlib import suppress
 from dataclasses import dataclass
 import json
 import re
+import time
 from typing import Any
 import uuid
 
@@ -27,6 +29,10 @@ MAX_RETRY_WAIT = 10.0
 LIST_SECONDS = (20, 30)
 SPEECH_SECONDS = (60, 120)
 
+# The API keeps the result of a request, and its idempotency key, for 24 hours.
+KEY_SECONDS = 23 * 60 * 60
+MAX_KEYS = 100
+
 MAX_ERROR_BYTES = 64 * 1024
 MAX_LIST_BYTES = 4 * 1024 * 1024
 # 500 Japanese characters are about two and a half minutes. Stereo takes 11.5 MB a minute.
@@ -37,16 +43,23 @@ _AUDIO_FORMAT = f"pcm_{SAMPLE_RATE}"
 # A voice with both formats is one of Aniwaffle. A workspace can also list voices of other
 # suppliers, which these models cannot speak.
 _WAFFLE_FORMATS = {"pcm_24000", _AUDIO_FORMAT}
+_ID = re.compile(r"[A-Za-z0-9_.:-]{1,200}")
 
 
 class AniwaffleError(Exception):
     """A failure to show to the user."""
 
-    def __init__(self, message: str, status: int | None = None, code: str = "") -> None:
-        """Keep the HTTP status and the API's error code next to the message."""
+    def __init__(
+        self, message: str, status: int | None = None, code: str = "", *, is_open: bool = False
+    ) -> None:
+        """Keep the HTTP status and the API's error code next to the message.
+
+        `is_open` means that the request may still have been accepted, or may be sent again.
+        """
         super().__init__(message)
         self.status = status
         self.code = code
+        self.is_open = is_open
 
 
 class AniwaffleAuthError(AniwaffleError):
@@ -76,6 +89,8 @@ class AniwaffleClient:
             "Authorization": f"Bearer {api_key}",
             "X-Aniwaffle-Client": f"home-assistant/{version}",
         }
+        # Idempotency keys of speech whose outcome is unknown, and since when.
+        self._open_keys: dict[tuple[str, str, str], tuple[str, float]] = {}
 
     async def catalog(self) -> Catalog:
         """Return the voices and models the API key can use."""
@@ -85,28 +100,46 @@ class AniwaffleClient:
 
     async def speak(self, text: str, voice_id: str, model: str) -> tuple[bytes, int]:
         """Return 16-bit PCM at SAMPLE_RATE and its number of channels."""
-        audio, headers = await self._request(
-            "POST",
-            "tts",
-            MAX_AUDIO_BYTES,
-            SPEECH_SECONDS,
-            json={
-                "text": text,
-                "voice_id": voice_id,
-                "model": model,
-                "output_format": _AUDIO_FORMAT,
-                "realtime": True,
-            },
-            # The same key on every attempt, so a retry is never charged twice.
-            headers={"Idempotency-Key": str(uuid.uuid4())},
-        )
-        content_type = headers.get("Content-Type", "audio/pcm")
-        audio_format = headers.get("X-Audio-Format", _AUDIO_FORMAT)
+        # The same key on every attempt, and when the user asks again after an answer was lost.
+        # So a retry is never charged twice.
+        request = (text, voice_id, model)
+        key, since = self._open_keys.pop(request, ("", 0.0))
+        if not key or time.monotonic() - since > KEY_SECONDS:
+            key, since = str(uuid.uuid4()), time.monotonic()
+        is_open = True  # Also when the request is cancelled.
+        try:
+            audio, headers = await self._request(
+                "POST",
+                "tts",
+                MAX_AUDIO_BYTES,
+                SPEECH_SECONDS,
+                json={
+                    "text": text,
+                    "voice_id": voice_id,
+                    "model": model,
+                    "output_format": _AUDIO_FORMAT,
+                    "realtime": True,
+                },
+                headers={"Idempotency-Key": key},
+            )
+            is_open = False
+        except AniwaffleError as err:
+            is_open = err.is_open
+            raise
+        finally:
+            if is_open:
+                self._open_keys[request] = (key, since)
+                if len(self._open_keys) > MAX_KEYS:
+                    del self._open_keys[next(iter(self._open_keys))]
+        media_type, *rest = headers.get("Content-Type", "").lower().replace(" ", "").split(";")
+        parameters = dict(item.partition("=")[::2] for item in rest)
         channels = headers.get("X-Audio-Channels", "")
         if (
-            not content_type.lower().startswith("audio/")
-            or audio_format != _AUDIO_FORMAT
+            media_type != "audio/pcm"
+            or headers.get("X-Audio-Format") != _AUDIO_FORMAT
             or channels not in ("1", "2")
+            or parameters.get("rate", str(SAMPLE_RATE)) != str(SAMPLE_RATE)
+            or parameters.get("channels", channels) != channels
             or not audio
             or len(audio) % (2 * int(channels))
         ):
@@ -125,6 +158,8 @@ class AniwaffleClient:
         found = []
         for entry in entries:
             if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
+                continue
+            if not _ID.fullmatch(entry["id"]):
                 continue
             available = entry.get("output_formats")
             if available is None or (
@@ -170,7 +205,7 @@ class AniwaffleClient:
                             error, wait = await self._read_error(response)
                     except (aiohttp.ClientError, TimeoutError) as err:
                         error = AniwaffleConnectionError(
-                            f"Could not reach Aniwaffle ({type(err).__name__})"
+                            f"Could not reach Aniwaffle ({type(err).__name__})", is_open=True
                         )
                         wait = 0.0
                     if wait is None or wait > MAX_RETRY_WAIT or attempt == ATTEMPTS:
@@ -179,7 +214,7 @@ class AniwaffleClient:
                     attempt += 1
         except TimeoutError:
             raise AniwaffleConnectionError(
-                f"Aniwaffle did not answer within {all_seconds} seconds"
+                f"Aniwaffle did not answer within {all_seconds} seconds", is_open=True
             ) from None
 
     async def _read_error(
@@ -187,13 +222,15 @@ class AniwaffleClient:
     ) -> tuple[AniwaffleError, float | None]:
         """Return the error, and how long to wait before a retry or None if it cannot help."""
         status = response.status
+        if status == 410:
+            return await self._read_gone(response), None
         try:
             body = json.loads((await _read(response, MAX_ERROR_BYTES))[:MAX_ERROR_BYTES])
         except ValueError, RecursionError:
             body = None
         if not isinstance(body, dict):
             # Not an answer of the API, for example the page of a gateway.
-            error = AniwaffleError(f"Aniwaffle returned HTTP {status}", status)
+            error = AniwaffleError(f"Aniwaffle returned HTTP {status}", status, is_open=True)
             return error, 0.0 if status >= 500 else None
 
         code = self._tidy(body.get("code"), r"[a-z0-9_]{1,64}")
@@ -202,14 +239,27 @@ class AniwaffleClient:
         if request_id:
             about += f", request {request_id}"
         detail = self._tidy(body.get("detail")) or "Aniwaffle refused the request"
-        if status == 410:
-            # The first attempt was accepted, but its audio is gone. A new key would pay again.
-            detail += " The message may already have been charged."
         kind = AniwaffleAuthError if status == 401 else AniwaffleError
         retry_after = response.headers.get("Retry-After", "")
         wait = float(retry_after) if re.fullmatch(r"[0-9]{1,6}", retry_after) else None
         can_retry = body.get("retryable") is True or (status in (409, 429) and wait is not None)
-        return kind(f"{detail} ({about})", status, code), (wait or 0.0) if can_retry else None
+        # A 429 says nothing about an earlier attempt, and leaves the key free to be used again.
+        is_open = status == 429 or (status == 409 and can_retry)
+        error = kind(f"{detail} ({about})", status, code, is_open=is_open)
+        return error, (wait or 0.0) if can_retry else None
+
+    async def _read_gone(self, response: aiohttp.ClientResponse) -> AniwaffleError:
+        """Return the error for a result that is gone. A new key could pay a second time."""
+        detail = ""
+        with suppress(aiohttp.ClientError, TimeoutError, ValueError, RecursionError):
+            async with asyncio.timeout(5):
+                body = json.loads((await _read(response, MAX_ERROR_BYTES))[:MAX_ERROR_BYTES])
+            if isinstance(body, dict):
+                detail = self._tidy(body.get("detail"))
+        detail = detail or "The result of this request is gone."
+        return AniwaffleError(
+            f"{detail} The message may already have been charged. (HTTP 410)", 410
+        )
 
     def _tidy(self, value: Any, pattern: str | None = None) -> str:
         """Return a text of the API that is safe to show and to log, or "" if it is not."""

@@ -14,11 +14,20 @@ VOICES = [
     {"id": "other_provider", "name": "Brad", "output_formats": ["pcm_44100", "opus_48000_64"]},
     {"id": "other_provider_2", "name": "Bella", "output_formats": ["pcm_24000", "pcm_44100"]},
     {"name": "No ID"},
+    {"id": "", "name": "Empty ID"},
+    {"id": "a b", "name": "Space"},
+    {"id": "x" * 201, "name": "Long ID"},
     {"id": "builtin_voice_056", "name": "Daigo", "output_formats": WAFFLE},
     {"id": "clone-00000001", "name": "Mia", "output_formats": WAFFLE},
     {"id": "clone-00000002", "name": "Mia", "output_formats": WAFFLE},
     {"id": "builtin_voice_068", "name": "Kohana", "output_formats": WAFFLE},
 ]
+MONO = {
+    "Content-Type": "audio/pcm;rate=48000;channels=1",
+    "X-Audio-Format": "pcm_48000",
+    "X-Audio-Channels": "1",
+}
+STEREO = {**MONO, "Content-Type": "audio/pcm;rate=48000;channels=2", "X-Audio-Channels": "2"}
 MODELS = [
     {"id": "waffle:0.1-preview", "name": "Mono", "output_formats": WAFFLE},
     {"id": "waffle:0.1-flash-preview", "name": "Flash", "output_formats": WAFFLE},

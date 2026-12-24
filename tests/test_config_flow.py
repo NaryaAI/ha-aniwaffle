@@ -76,6 +76,18 @@ async def test_errors_and_second_try(
     assert "<html>" not in flow["description_placeholders"]["detail"]
 
 
+async def test_no_models(hass: HomeAssistant, api: AiohttpClientMocker) -> None:
+    """The form does not blame the voices."""
+    voices = api._mocks[0]
+    api.clear_requests()
+    api._mocks.append(voices)
+    api.get(f"{API_URL}/models", json={"models": [{"id": "a b"}]})
+    flow = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_USER}, data={"api_key": "awp_test"}
+    )
+    assert flow["errors"] == {"base": "no_models"}
+
+
 @pytest.mark.parametrize("key", ["awp_te st", "awp_te\nst", "awp_キー"])
 async def test_key_that_cannot_be_sent(
     hass: HomeAssistant, api: AiohttpClientMocker, key: str

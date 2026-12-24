@@ -50,7 +50,7 @@ async def _load(hass: HomeAssistant, api_key: str) -> tuple[Catalog | None, dict
     except AniwaffleError as err:
         return None, {"base": "api_error"}, str(err)
     if not catalog.voices or not catalog.models:
-        return None, {"base": "no_voices"}, ""
+        return None, {"base": "no_models" if catalog.voices else "no_voices"}, ""
     return catalog, {}, ""
 
 

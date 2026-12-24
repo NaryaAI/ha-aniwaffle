@@ -21,9 +21,10 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 
+from .conftest import MONO, STEREO
+
 PCM = b"\x01\x02" * 4800
 TTS = f"{API_URL}/tts"
-MONO = {"X-Audio-Channels": "1"}
 
 
 @pytest.fixture
@@ -111,7 +112,7 @@ async def test_voice_and_model_by_name(
     hass: HomeAssistant, api: AiohttpClientMocker, loaded: MockConfigEntry
 ) -> None:
     """A single message can use another voice, and stereo stays stereo."""
-    api.post(TTS, content=PCM, headers={"X-Audio-Channels": "2"})
+    api.post(TTS, content=PCM, headers=STEREO)
     audio = await speak(hass, "Hello there.", voice="kohana", model="Stereo")
     body = api.mock_calls[0][2]
     assert (body["voice_id"], body["model"]) == ("builtin_voice_068", "waffle:0.1-stereo-preview")
@@ -421,7 +422,10 @@ async def test_reflected_key_is_not_shown(
     ("message", "key"),
     [
         ("<happy>" * 9 + "Hi." + "</happy>" * 9, "too_many_tags"),
-        ("<happy>Hi.", "tag_not_closed"),
+        ("<happy>Hi.", "wrong_tag"),
+        ("Okay. " * 500 + "<happy>unfinished", "wrong_tag"),
+        ("Okay. " * 500 + "Stray.</happy>", "wrong_tag"),
+        ("Okay. " * 500 + "<happy><whispering>Wrong.</happy></whispering>", "wrong_tag"),
     ],
 )
 async def test_tags_that_cannot_be_spoken(
@@ -432,6 +436,30 @@ async def test_tags_that_cannot_be_spoken(
         await speak(hass, message)
     assert error.value.translation_key == key
     assert not api.mock_calls
+
+
+async def test_late_wrong_tag_names_the_charge(
+    hass: HomeAssistant, api: AiohttpClientMocker, loaded: MockConfigEntry
+) -> None:
+    """A reply that is still being written was already spoken in part."""
+    api.post(TTS, content=PCM, headers=MONO)
+    entity = entity_of(hass)
+    more = asyncio.Event()
+
+    async def message() -> AsyncGenerator[str]:
+        yield "It is raining. Take "
+        await more.wait()
+        yield "an umbrella.</sad>"
+
+    request = TTSAudioRequest("en", dict(entity.default_options), message())
+    async with asyncio.timeout(5):
+        audio = await entity.async_stream_tts_audio(request)
+        assert await anext(audio.data_gen)
+        more.set()
+        with pytest.raises(HomeAssistantError, match="may have been charged") as error:
+            await anext(audio.data_gen)
+    assert error.value.translation_key == "tags_late"
+    assert len(api.mock_calls) == 1
 
 
 async def test_change_to_stereo_is_refused(
