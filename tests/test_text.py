@@ -2,10 +2,15 @@
 
 import asyncio
 from collections.abc import AsyncGenerator, AsyncIterator
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
 
 import pytest
 
-from custom_components.aniwaffle.text import async_requests, split_long
+from custom_components.aniwaffle.text import TagError, async_requests, speech_text, split_long
 from homeassistant.core import HomeAssistant
 
 
@@ -68,11 +73,17 @@ async def test_error_while_reading_is_raised(hass: HomeAssistant) -> None:
             ["<whispering>One. Two.</whispering> Three."],
         ),
         (["<sad>また明日ね。</sad>おやすみ。"], ["<sad>また明日ね。</sad> おやすみ。"]),
-        # Sound tags are kept, other brackets are text.
-        (["[laughing] See [our site](x)."], [r"[laughing] See \[our site](x)."]),
-        ([r"Press \[Enter]."], [r"Press \[Enter]."]),
+        # What the chunks cut in two is read as one.
+        (["[laugh", "ing] See [our", " site](https://a.", "b/c)."], ["[laughing] See our site."]),
+        (["Press \\", "[Enter]", " or [en", "ter]."], [r"Press \[Enter] or \[enter]."]),
+        (["<thi", "nk>Hidden. Very", " hidden.</thi", "nk>Hi."], ["Hi."]),
+        (["<th", "ree> Hi."], [r"\<three> Hi."]),
+        (["Look: !", "[a cat](cat.png)"], ["Look: a cat"]),
+        (["The end ["], [r"The end \["]),
         # Nothing to speak.
         (["", " \n", "---"], []),
+        (["<think>Only thinking."], []),
+        (["<happy></happy>"], []),
     ],
 )
 async def test_tags(hass: HomeAssistant, chunks: list[str], expected: list[str]) -> None:
@@ -80,19 +91,193 @@ async def test_tags(hass: HomeAssistant, chunks: list[str], expected: list[str])
     assert await _requests(hass, _stream(*chunks)) == expected
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # Thinking at the start is dropped, also nested, repeated and without an end.
+        ("<think>plan</think>Hi", "Hi"),
+        ("\n<THINKING>plan</Thinking>\nHi", "\nHi"),
+        ('<think id="x">a<think>b</think>c</think>Hi', "Hi"),
+        ("<think>a</think><think>b</think>Hi", "Hi"),
+        ("<think>plan", ""),
+        # Anywhere else a thinking tag is text.
+        ("Hi <think>plan</think>", r"Hi \<think>plan\</think>"),
+        ("plan</think>Hi", r"plan\</think>Hi"),
+        ("<thinker>Hi", r"\<thinker>Hi"),
+        # A link or an image keeps its words.
+        ("Read [this](https://a.b/c) now", "Read this now"),
+        ('![A cat](cat.png "Cat")', "A cat"),
+        ("[a < b](x)", r"a \< b"),
+        (r"\[a](b)", r"\[a](b)"),
+        ("[[a]](b)", r"\[\[a]](b)"),
+        ("[a](see below)", r"\[a](see below)"),
+        # Waffle tags and escapes stay.
+        ("<happy>Hi</happy> [laughing]", "<happy>Hi</happy> [laughing]"),
+        ("<left:near>Hi</left:near>", "<left:near>Hi</left:near>"),
+        (r"\[Enter\] \<b\> \\", r"\[Enter\] \<b\> \\"),
+        # Everything else is spoken.
+        ("Press [enter]", r"Press \[enter]"),
+        ("Press [Enter]", r"Press \[Enter]"),
+        ("[happy] [笑] [1]", r"\[happy] \[笑] \[1]"),
+        ("<b>5 < 6</b> List<I>", r"\<b>5 \< 6\</b> List\<I>"),
+        ("<Happy>Hi", r"\<Happy>Hi"),
+        (r"C:\temp", r"C:\\temp"),
+        ("**Bold** `code`", "**Bold** `code`"),
+    ],
+)
+def test_speech_text(text: str, expected: str) -> None:
+    """No word is lost, no tag is unknown to the API."""
+    assert speech_text(text) == expected
+
+
+async def test_chunks_do_not_change_the_text(hass: HomeAssistant) -> None:
+    """Read one character at a time, the result is the same."""
+    text = (
+        '<think>Hm. <think>No.</think></think>Hello <Bob>! See ![a cat](cat.png "Cat"). '
+        r"<sad>Press [enter] or \[Esc\]. Bye. </sad>[sighing] C:\temp [ and < at the end \ "
+    )
+    whole = await _requests(hass, _stream(text))
+    assert await _requests(hass, _stream(*text)) == whole
+    assert " ".join(whole) == (
+        r"Hello \<Bob>! See a cat. <sad>Press \[enter] or \[Esc\]. Bye. </sad>"
+        r"[sighing] C:\\temp \[ and \< at the end \\"
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "key"),
+    [
+        ("It is fine. Now " + "<happy>" * 9 + "okay" + "</happy>" * 9, "too_many_tags"),
+        ("It is fine. Now <happy>never closed.", "tag_not_closed"),
+        ("<happy><sad>Wrong order.</happy></sad>", "tag_not_closed"),
+        ("<sad>" + "Never closed. " * 100, "tag_not_closed"),
+    ],
+)
+async def test_tags_that_cannot_be_spoken(hass: HomeAssistant, text: str, key: str) -> None:
+    """The message is refused before a part of it is spoken."""
+    with pytest.raises(TagError) as error:
+        await anext(async_requests(hass, _stream(text)))
+    assert error.value.key == key
+
+
+async def test_stops_reading_when_closed(hass: HomeAssistant) -> None:
+    """A message that nobody listens to any more is not read on."""
+    closed = asyncio.Event()
+
+    async def reply() -> AsyncGenerator[str]:
+        try:
+            yield "It is raining. Take"
+            await asyncio.Event().wait()
+        finally:
+            closed.set()
+
+    requests = async_requests(hass, reply())
+    assert await anext(requests) == "It is raining."
+    await requests.aclose()
+    assert closed.is_set()
+
+
 def test_split_long_prefers_sentences_then_pauses() -> None:
     """The cut is where a speaker would breathe."""
-    assert split_long("One two. Three four, five six", 20) == ["One two.", "Three four, five six"]
-    assert split_long("あいう、えおかきくけこ", 6) == ["あいう、", "えおかきくけ", "こ"]
-    assert split_long("Pay 3,000.50 now please", 14) == ["Pay 3,000.50", "now please"]
+    assert list(split_long("One two. Three four, five six", 20)) == [
+        "One two.",
+        "Three four, five six",
+    ]
+    assert list(split_long("あいう、えおかきくけこ", 6)) == ["あいう、", "えおかきくけ", "こ"]
+    assert list(split_long("Pay 3,000.50 now please", 14)) == ["Pay 3,000.50", "now please"]
 
 
 def test_split_long_closes_and_opens_tags() -> None:
     """Every piece is valid on its own and within the limit, counted like the API does."""
-    pieces = split_long("<happy>" + "とても😀うれしい。" * 100 + "</happy>")
+    pieces = list(split_long("<happy>" + "とても😀うれしい。" * 100 + "</happy>"))
     assert len(pieces) > 1
     for piece in pieces:
         assert piece.startswith("<happy>") and piece.endswith("</happy>")
         assert len(piece.encode("utf-16-le")) // 2 <= 500
     text = "".join(piece.removeprefix("<happy>").removesuffix("</happy>") for piece in pieces)
     assert text == "とても😀うれしい。" * 100
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "x" * 499 + "😀" + "y",
+        "漢" * 1001,
+        "<happy>" * 8 + "とても😀" * 300 + "</happy>" * 8,
+        # The limit falls between the last word and its closing tag, and after an opening one.
+        "<sad>" + "a" * 490 + " " * 600 + "</sad> b",
+        "a" * 492 + "<sad>b</sad>" * 50,
+        ("a" * 90 + r"\[") * 30,
+        "[laughing]" * 200,
+    ],
+)
+def test_split_long_keeps_every_character(text: str) -> None:
+    """Pieces fit, have words, and together are the text."""
+    pieces = list(split_long(text))
+    assert len(pieces) > 1
+
+    def words(value: str) -> str:
+        return re.sub(r"</?(?:happy|sad)>|\s", "", value)
+
+    assert "".join(map(words, pieces)) == words(text)
+    for piece in pieces:
+        assert len(piece.encode("utf-16-le")) // 2 <= 500
+        assert words(piece)
+        assert not re.search(r"<(\w+)>\s*</\1>", piece)
+        assert not re.search(r"(?<!\\)\\$", piece)
+
+
+# In a process of its own: an endless loop would stop this one, and its timeout too.
+_WORST_CASES = """
+import asyncio, importlib.util, json, sys, time
+
+spec = importlib.util.spec_from_file_location("text", sys.argv[1])
+text = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(text)
+
+class Hass:
+    def async_create_background_task(self, target, name):
+        return asyncio.create_task(target)
+
+async def stream(*chunks):
+    for chunk in chunks:
+        yield chunk
+
+async def run(*chunks):
+    start = time.perf_counter()
+    try:
+        pieces = [piece async for piece in text.async_requests(Hass(), stream(*chunks))]
+        result = max(map(len, pieces), default=0)
+    except text.TagError as err:
+        result = err.key
+    return result, time.perf_counter() - start
+
+async def main():
+    tags = "<happy>" * 34 + "okay" + "</happy>" * 34
+    cases = [[tags], ["okay" + "</sad>" * 200], ["[" + "a" * 500 + "]"], ["x" * 100000]]
+    units = ["<think>", "</think>", "<think ", "<think></think>", "<", "[", "![", "[a](", "[a](b ",
+             '[a](b "', "\\\\", "\\\\[", " ", "a. ", "<sad>a</sad>"]
+    cases += [[(unit * 65536)[:65536]] for unit in units]
+    cases += [["<think>"] + [unit] * 20000 for unit in ("a", "<", "< ")]
+    cases += [["["] + ["a"] * 20000]
+    print(json.dumps([await run(*case) for case in cases]))
+
+asyncio.run(main())
+"""
+
+
+def test_worst_cases_end() -> None:
+    """No message can stop Home Assistant."""
+    module = Path(__file__).parents[1] / "custom_components/aniwaffle/text.py"
+    child = subprocess.run(
+        [sys.executable, "-c", _WORST_CASES, str(module)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert child.returncode == 0, child.stderr
+    results = json.loads(child.stdout)
+    assert [result for result, _ in results[:3]] == ["too_many_tags", "tag_not_closed", 500]
+    assert all(isinstance(result, str) or result <= 500 for result, _ in results)
+    assert max(seconds for _, seconds in results) < 5

@@ -12,6 +12,8 @@ from custom_components.aniwaffle.const import DOMAIN
 WAFFLE = ["pcm_24000", "pcm_44100", "pcm_48000", "aac_44100_128"]
 VOICES = [
     {"id": "other_provider", "name": "Brad", "output_formats": ["pcm_44100", "opus_48000_64"]},
+    {"id": "other_provider_2", "name": "Bella", "output_formats": ["pcm_24000", "pcm_44100"]},
+    {"name": "No ID"},
     {"id": "builtin_voice_056", "name": "Daigo", "output_formats": WAFFLE},
     {"id": "clone-00000001", "name": "Mia", "output_formats": WAFFLE},
     {"id": "clone-00000002", "name": "Mia", "output_formats": WAFFLE},

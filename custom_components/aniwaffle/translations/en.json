@@ -89,6 +89,15 @@
     },
     "no_text": {
       "message": "The message has no words to speak."
+    },
+    "too_many_tags": {
+      "message": "Aniwaffle could not speak this message: more than {limit} tags are open at the same time."
+    },
+    "tag_not_closed": {
+      "message": "Aniwaffle could not speak this message: the tag {tag} is never closed, or tags are closed in the wrong order."
+    },
+    "stopped": {
+      "message": "Aniwaffle was removed or its settings changed while it was speaking."
     }
   }
 }

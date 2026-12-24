@@ -56,6 +56,8 @@ async def test_setup(hass: HomeAssistant, api: AiohttpClientMocker) -> None:
         ),
         ({"status": 502, "text": "<html>secret page</html>"}, {"base": "api_error"}, "HTTP 502"),
         ({"json": {"voices": []}}, {"base": "no_voices"}, ""),
+        ({"json": {"voices": {"id": "x"}}}, {"base": "api_error"}, "cannot be read"),
+        ({"text": "[" * 100000}, {"base": "api_error"}, "cannot be read"),
     ],
 )
 async def test_errors_and_second_try(
@@ -72,6 +74,26 @@ async def test_errors_and_second_try(
     assert flow["errors"] == errors
     assert detail in flow["description_placeholders"]["detail"]
     assert "<html>" not in flow["description_placeholders"]["detail"]
+
+
+@pytest.mark.parametrize("key", ["awp_te st", "awp_te\nst", "awp_キー"])
+async def test_key_that_cannot_be_sent(
+    hass: HomeAssistant, api: AiohttpClientMocker, key: str
+) -> None:
+    """It is refused before a request, and appears nowhere."""
+    flow = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_USER}, data={"api_key": key}
+    )
+    assert flow["errors"] == {"api_key": "invalid_auth"}
+    assert "awp_" not in str(flow["description_placeholders"])
+    assert not api.mock_calls
+
+
+async def test_key_field_is_hidden(hass: HomeAssistant) -> None:
+    """Nobody reads the key over the shoulder."""
+    flow = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+    (field,) = flow["data_schema"].schema.values()
+    assert field.config["type"] == "password"
 
 
 async def test_second_try(

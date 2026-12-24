@@ -89,6 +89,15 @@
     },
     "no_text": {
       "message": "メッセージに話す言葉がありません。"
+    },
+    "too_many_tags": {
+      "message": "Aniwaffleはこのメッセージを話せませんでした：同時に開いているタグが{limit}個を超えています。"
+    },
+    "tag_not_closed": {
+      "message": "Aniwaffleはこのメッセージを話せませんでした：タグ{tag}が閉じられていないか、閉じる順序が違います。"
+    },
+    "stopped": {
+      "message": "話している途中で、Aniwaffleが削除されたか設定が変更されました。"
     }
   }
 }
