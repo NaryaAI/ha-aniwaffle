@@ -1,0 +1,94 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect Aniwaffle",
+        "description": "Create an API key on the [API keys page]({keys_url}) of Aniwaffle and paste it here.",
+        "data": {
+          "api_key": "API key"
+        },
+        "data_description": {
+          "api_key": "Starts with awp_. Everything Home Assistant says uses the credits of this key."
+        }
+      },
+      "speech": {
+        "title": "Choose a voice",
+        "description": "You can change both later, and choose another voice for a single message.",
+        "data": {
+          "voice": "Voice",
+          "model": "Model"
+        },
+        "data_description": {
+          "voice": "The built-in voices, and the voices of your own workspace.",
+          "model": "Flash uses half the credits of Mono. Mono acts with more expression."
+        }
+      },
+      "reauth_confirm": {
+        "title": "Enter a new API key",
+        "description": "Aniwaffle no longer accepts the API key. Create a new one on the [API keys page]({keys_url}).",
+        "data": {
+          "api_key": "API key"
+        },
+        "data_description": {
+          "api_key": "Starts with awp_."
+        }
+      },
+      "reconfigure": {
+        "title": "Change the API key",
+        "description": "Paste another key from the [API keys page]({keys_url}) of Aniwaffle.",
+        "data": {
+          "api_key": "API key"
+        },
+        "data_description": {
+          "api_key": "Starts with awp_."
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "Aniwaffle does not accept this API key. Check that you copied all of it.",
+      "cannot_connect": "Could not reach Aniwaffle. Check the internet connection of Home Assistant.",
+      "api_error": "Aniwaffle answered: {detail}",
+      "no_voices": "This workspace has no voices for text-to-speech."
+    },
+    "abort": {
+      "already_configured": "This API key is already set up.",
+      "reauth_successful": "The new API key works.",
+      "reconfigure_successful": "The new API key works."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Voice and model",
+        "data": {
+          "voice": "Voice",
+          "model": "Model"
+        },
+        "data_description": {
+          "voice": "The built-in voices, and the voices of your own workspace.",
+          "model": "Flash uses half the credits of Mono. Mono acts with more expression."
+        }
+      }
+    },
+    "abort": {
+      "invalid_auth": "Aniwaffle does not accept the API key. Change it in the menu of the integration, under Reconfigure.",
+      "cannot_connect": "Could not reach Aniwaffle. Check the internet connection of Home Assistant.",
+      "api_error": "Aniwaffle answered: {detail}",
+      "no_voices": "This workspace has no voices for text-to-speech."
+    }
+  },
+  "issues": {
+    "speech_refused": {
+      "title": "Aniwaffle cannot speak",
+      "description": "The last message was not spoken. Aniwaffle answered:\n\n{detail}\n\nThis message goes away by itself when speech works again."
+    }
+  },
+  "exceptions": {
+    "speech_failed": {
+      "message": "Aniwaffle could not speak this message: {detail}"
+    },
+    "no_text": {
+      "message": "The message has no words to speak."
+    }
+  }
+}

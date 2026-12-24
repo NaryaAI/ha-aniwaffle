@@ -1,0 +1,94 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Aniwaffleに接続",
+        "description": "Aniwaffleの[APIキーのページ]({keys_url})でキーを作成し、ここに貼り付けてください。",
+        "data": {
+          "api_key": "APIキー"
+        },
+        "data_description": {
+          "api_key": "awp_で始まります。Home Assistantが話す音声は、すべてこのキーのクレジットを使います。"
+        }
+      },
+      "speech": {
+        "title": "ボイスを選ぶ",
+        "description": "どちらも後から変更できます。メッセージごとに別のボイスを選ぶこともできます。",
+        "data": {
+          "voice": "ボイス",
+          "model": "モデル"
+        },
+        "data_description": {
+          "voice": "内蔵ボイスと、ご自分のワークスペースのボイスです。",
+          "model": "Flashの消費クレジットはMonoの半分です。Monoはより表情豊かに演じます。"
+        }
+      },
+      "reauth_confirm": {
+        "title": "新しいAPIキーを入力",
+        "description": "これまでのAPIキーが使えなくなりました。[APIキーのページ]({keys_url})で新しいキーを作成してください。",
+        "data": {
+          "api_key": "APIキー"
+        },
+        "data_description": {
+          "api_key": "awp_で始まります。"
+        }
+      },
+      "reconfigure": {
+        "title": "APIキーを変更",
+        "description": "Aniwaffleの[APIキーのページ]({keys_url})にある別のキーを貼り付けてください。",
+        "data": {
+          "api_key": "APIキー"
+        },
+        "data_description": {
+          "api_key": "awp_で始まります。"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "このAPIキーは使えません。最後までコピーできているか確認してください。",
+      "cannot_connect": "Aniwaffleに接続できません。Home Assistantのインターネット接続を確認してください。",
+      "api_error": "Aniwaffleからの応答：{detail}",
+      "no_voices": "このワークスペースには、音声合成に使えるボイスがありません。"
+    },
+    "abort": {
+      "already_configured": "このAPIキーは設定済みです。",
+      "reauth_successful": "新しいAPIキーに変更しました。",
+      "reconfigure_successful": "新しいAPIキーに変更しました。"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "ボイスとモデル",
+        "data": {
+          "voice": "ボイス",
+          "model": "モデル"
+        },
+        "data_description": {
+          "voice": "内蔵ボイスと、ご自分のワークスペースのボイスです。",
+          "model": "Flashの消費クレジットはMonoの半分です。Monoはより表情豊かに演じます。"
+        }
+      }
+    },
+    "abort": {
+      "invalid_auth": "APIキーが使えません。統合のメニューの「再設定」から変更してください。",
+      "cannot_connect": "Aniwaffleに接続できません。Home Assistantのインターネット接続を確認してください。",
+      "api_error": "Aniwaffleからの応答：{detail}",
+      "no_voices": "このワークスペースには、音声合成に使えるボイスがありません。"
+    }
+  },
+  "issues": {
+    "speech_refused": {
+      "title": "Aniwaffleが話せません",
+      "description": "直前のメッセージは再生されませんでした。Aniwaffleからの応答：\n\n{detail}\n\n再び話せるようになると、このメッセージは自動で消えます。"
+    }
+  },
+  "exceptions": {
+    "speech_failed": {
+      "message": "Aniwaffleはこのメッセージを話せませんでした：{detail}"
+    },
+    "no_text": {
+      "message": "メッセージに話す言葉がありません。"
+    }
+  }
+}
