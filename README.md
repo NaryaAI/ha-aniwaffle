@@ -60,15 +60,15 @@ To use another voice or model for one message, add its name or ID:
 
 **Brackets:** `[`, `<` and `\` that do not belong to a tag are spoken as text, for example `Press [enter]`. To speak the name of a tag itself, put a backslash before it: `\[laughing]`. In YAML, use single quotes then: `message: 'He wrote \[laughing].'`
 
-**Replies of language models:** thinking in `<think>` at the start of a reply is not spoken. A simple Markdown link, `[our page](https://example.org)`, is spoken without its address. Other addresses, also links whose address contains brackets, are sent and spoken as they are.
+**Replies of language models:** thinking in `<think>` at the start of a reply is not spoken. A simple Markdown link, `[our page](https://example.org)`, is spoken without its address. Other links may send their address too.
 
 ## Good to know
 
 - Only `aniwaffle.com` is contacted. It gets the message, your API key, the voice, the model and the audio format, and the name and version of this integration. No other data of your home is sent.
 - Home Assistant keeps the API key in readable form in its configuration folder, like the keys of other integrations. Protect that folder and its backups. When a message cannot be spoken, its beginning can appear in the log.
 - New speech made by Aniwaffle uses credits of your API key. Speech that Home Assistant still has in its cache, and speech of other engines, does not. The cache depends on the settings of Home Assistant and of the action, and on the message, the voice and the model being the same.
-- When an answer gets lost, the same message is asked for again without a second charge, also when you repeat it later. This ends after 23 hours, and when Home Assistant restarts or the integration is reloaded.
-- A long message is sent in parts of at most 500 characters, cut at the end of a sentence. A single sentence that is longer is cut at a pause, a space or, without any, inside a word. If a later part is refused, the earlier ones have been charged, and repeating the message charges them again.
+- After a lost answer, Aniwaffle can reuse the same request for up to 23 hours. The integration remembers up to 100 unresolved requests until reload or restart. A repeat can cost credits again if the request was forgotten, the text, voice or model changes, or another stream asks for the same speech while it is running. After a "may already have been charged" warning, repeating the line starts a new request.
+- A long message is sent in parts of at most 500 characters, cut at the end of a sentence. A single sentence that is longer is cut at a pause, a space or, without any, inside a word. If a later part is refused, lost or cancelled, the earlier ones have been charged, and repeating the message can charge them again.
 - Changing the settings or removing the integration cancels speech that is not finished. Audio that a player already has can go on.
 - New voices of your workspace appear after you select **Reload** in the menu of the integration.
 - Check the license of a voice before you publish or sell audio made with it.

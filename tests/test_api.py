@@ -132,7 +132,6 @@ def keys_of(waffle: AniwaffleClient) -> list[str]:
     return [call["headers"]["Idempotency-Key"] for call in waffle._session.calls]
 
 
-GONE = {"code": "idempotency_result_unavailable", "detail": "Gone."}
 LOST = aiohttp.ClientError()
 RUNNING = Response(
     409,
@@ -150,20 +149,34 @@ class Broken(Response):
         raise aiohttp.ClientPayloadError
 
 
+class Endless(Response):
+    """The body never ends."""
+
+    async def iter_chunked(self, _: int) -> AsyncGenerator[bytes]:
+        """Wait after the first part."""
+        yield self._body
+        await asyncio.Event().wait()
+
+
 @pytest.mark.parametrize(
-    ("answer", "detail"),
+    "answer",
     [
-        (problem(410, **GONE), r"Gone\."),
-        (problem(410, **GONE, retryable=True), r"Gone\."),
-        (Response(410, b"<html>"), "is gone\\."),
-        (Response(410, b"[]", {"Retry-After": "1"}), "is gone\\."),
-        (Broken(410, b'{"detail":'), "is gone\\."),
+        problem(410, detail="Gone."),
+        problem(410, detail="Gone.", retryable=True),
+        Response(410, b"<html>", {"Retry-After": "1"}),
+        Broken(410, b"{"),
+        Endless(410, b"{"),
     ],
 )
-async def test_lost_result_is_not_paid_twice(answer: Response, detail: str) -> None:
+async def test_lost_result_is_not_paid_twice(
+    monkeypatch: pytest.MonkeyPatch, answer: Response
+) -> None:
     """After a 410 only the user can start again, and knows what it may cost."""
-    waffle = client(problem(429, retryable=True), answer, Response(200, b"\0\0", MONO))
-    with pytest.raises(AniwaffleError, match=f"{detail} The message may already have been charged"):
+    monkeypatch.setattr(api, "SPEECH_SECONDS", (60, 0.5))
+    waffle = client(LOST, answer, Response(200, b"\0\0", MONO))
+    with pytest.raises(
+        AniwaffleError, match=r"is gone\. The message may already have been charged"
+    ):
         await waffle.speak("Hi", "voice", "model")
     await waffle.speak("Hi", "voice", "model")
     first, second, other = keys_of(waffle)
@@ -175,6 +188,7 @@ async def test_lost_result_is_not_paid_twice(answer: Response, detail: str) -> N
     [
         [LOST] * 3,
         [LOST, RUNNING, RUNNING],
+        [RUNNING] * 3,
         [LOST, LOST, problem(429, retryable=False)],
         [Response(502, b"<html>")] * 3,
         [Broken(200, b"\0\0", MONO)] * 3,
@@ -191,6 +205,47 @@ async def test_same_line_after_a_lost_answer(answers: list[Response | Exception]
     *lost, other_text, again, after_success = keys_of(waffle)
     assert len(lost) == 3 and {*lost} == {again}
     assert len({other_text, again, after_success}) == 3
+
+
+@pytest.mark.parametrize("lost", [1, 3])
+@pytest.mark.parametrize(
+    "refusals",
+    [
+        [problem(402, code="insufficient_credit")],
+        [problem(403, code="capability_disabled")],
+        [problem(429)],
+        [problem(500, code="internal_error")],
+        [problem(503, retryable=True)] * 2,
+        [Response(200, b"\0" * 9, MONO)],
+    ],
+)
+async def test_refusal_does_not_settle_a_lost_answer(
+    monkeypatch: pytest.MonkeyPatch, lost: int, refusals: list[Response]
+) -> None:
+    """The lost request may be paid, in the same call (1) or in an earlier one (3)."""
+    monkeypatch.setattr(api, "MAX_AUDIO_BYTES", 8)
+    if lost == 3 and len(refusals) == 2:
+        refusals = refusals[:1] * 3
+    waffle = client(*[LOST] * lost, *refusals, Response(200, b"\0\0", MONO))
+    for _ in range(1 if lost == 1 else 2):
+        with pytest.raises(AniwaffleError):
+            await waffle.speak("Hi", "voice", "model")
+    await waffle.speak("Hi", "voice", "model")
+    assert len(keys_of(waffle)) == lost + len(refusals) + 1
+    assert len({*keys_of(waffle)}) == 1
+
+
+@pytest.mark.parametrize("lost", [1, 3])
+@pytest.mark.parametrize("answer", [problem(409, code="idempotency_conflict"), problem(410)])
+async def test_answer_that_ends_a_lost_key(lost: int, answer: Response) -> None:
+    """The key is of no more use, in the same call (1) or in a later one (3)."""
+    waffle = client(*[LOST] * lost, answer, Response(200, b"\0\0", MONO))
+    for _ in range(1 if lost == 1 else 2):
+        with pytest.raises(AniwaffleError):
+            await waffle.speak("Hi", "voice", "model")
+    await waffle.speak("Hi", "voice", "model")
+    *old, other = keys_of(waffle)
+    assert len(old) == lost + 1 and len({*old}) == 1 and other not in old
 
 
 async def test_same_line_after_a_cancel() -> None:
@@ -210,7 +265,9 @@ async def test_same_line_after_a_cancel() -> None:
     "answer",
     [
         problem(400, code="invalid_voice"),
+        problem(402, code="insufficient_credit"),
         problem(409, code="idempotency_conflict"),
+        problem(429, code="rate_limited"),
         problem(500, retryable=False),
     ],
 )

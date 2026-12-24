@@ -3,7 +3,6 @@
 import asyncio
 from collections import Counter
 from collections.abc import Mapping
-from contextlib import suppress
 from dataclasses import dataclass
 import json
 import re
@@ -50,11 +49,17 @@ class AniwaffleError(Exception):
     """A failure to show to the user."""
 
     def __init__(
-        self, message: str, status: int | None = None, code: str = "", *, is_open: bool = False
+        self,
+        message: str,
+        status: int | None = None,
+        code: str = "",
+        *,
+        is_open: bool | None = None,
     ) -> None:
         """Keep the HTTP status and the API's error code next to the message.
 
-        `is_open` means that the request may still have been accepted, or may be sent again.
+        `is_open` is True if the request may have been accepted, False if its idempotency key is
+        of no more use, and None if this answer says nothing about earlier attempts.
         """
         super().__init__(message)
         self.status = status
@@ -100,11 +105,13 @@ class AniwaffleClient:
 
     async def speak(self, text: str, voice_id: str, model: str) -> tuple[bytes, int]:
         """Return 16-bit PCM at SAMPLE_RATE and its number of channels."""
-        # The same key on every attempt, and when the user asks again after an answer was lost.
-        # So a retry is never charged twice.
+        # The same key on every attempt, and when the user asks again while it is not known what
+        # became of the request. The API charges a key once. A request that runs has its key for
+        # itself, so the same text in another stream gets another one, and is charged too.
         request = (text, voice_id, model)
         key, since = self._open_keys.pop(request, ("", 0.0))
-        if not key or time.monotonic() - since > KEY_SECONDS:
+        was_open = bool(key) and time.monotonic() - since <= KEY_SECONDS
+        if not was_open:
             key, since = str(uuid.uuid4()), time.monotonic()
         is_open = True  # Also when the request is cancelled.
         try:
@@ -124,7 +131,7 @@ class AniwaffleClient:
             )
             is_open = False
         except AniwaffleError as err:
-            is_open = err.is_open
+            is_open = was_open if err.is_open is None else err.is_open
             raise
         finally:
             if is_open:
@@ -183,6 +190,7 @@ class AniwaffleClient:
         if not re.fullmatch(r"[!-~]+", self._api_key):
             raise AniwaffleAuthError("The API key has a character that no API key has")
         attempt_seconds, all_seconds = seconds
+        was_open: bool | None = None
         try:
             async with asyncio.timeout(all_seconds):
                 attempt = 1
@@ -199,15 +207,21 @@ class AniwaffleClient:
                         ) as response:
                             if response.status == 200:
                                 body = await _read(response, max_bytes)
-                                if len(body) > max_bytes:
-                                    raise AniwaffleError("Aniwaffle returned too much data")
-                                return body, response.headers
-                            error, wait = await self._read_error(response)
+                                if len(body) <= max_bytes:
+                                    return body, response.headers
+                                error = AniwaffleError("Aniwaffle returned too much data")
+                                wait = None
+                            else:
+                                error, wait = await self._read_error(response)
                     except (aiohttp.ClientError, TimeoutError) as err:
                         error = AniwaffleConnectionError(
                             f"Could not reach Aniwaffle ({type(err).__name__})", is_open=True
                         )
                         wait = 0.0
+                    # A refusal does not tell what became of an earlier attempt.
+                    if error.is_open is None:
+                        error.is_open = was_open
+                    was_open = error.is_open
                     if wait is None or wait > MAX_RETRY_WAIT or attempt == ATTEMPTS:
                         raise error
                     await _pause(max(wait, 0.5 * attempt))
@@ -223,7 +237,9 @@ class AniwaffleClient:
         """Return the error, and how long to wait before a retry or None if it cannot help."""
         status = response.status
         if status == 410:
-            return await self._read_gone(response), None
+            # Known without the body. A new key could pay a second time.
+            text = "The result of this request is gone. The message may already have been charged."
+            return AniwaffleError(f"{text} (HTTP 410)", status, is_open=False), None
         try:
             body = json.loads((await _read(response, MAX_ERROR_BYTES))[:MAX_ERROR_BYTES])
         except ValueError, RecursionError:
@@ -243,23 +259,13 @@ class AniwaffleClient:
         retry_after = response.headers.get("Retry-After", "")
         wait = float(retry_after) if re.fullmatch(r"[0-9]{1,6}", retry_after) else None
         can_retry = body.get("retryable") is True or (status in (409, 429) and wait is not None)
-        # A 429 says nothing about an earlier attempt, and leaves the key free to be used again.
-        is_open = status == 429 or (status == 409 and can_retry)
+        is_open = None
+        if code == "idempotency_conflict":
+            is_open = False
+        elif status == 409 and can_retry:  # Still running.
+            is_open = True
         error = kind(f"{detail} ({about})", status, code, is_open=is_open)
         return error, (wait or 0.0) if can_retry else None
-
-    async def _read_gone(self, response: aiohttp.ClientResponse) -> AniwaffleError:
-        """Return the error for a result that is gone. A new key could pay a second time."""
-        detail = ""
-        with suppress(aiohttp.ClientError, TimeoutError, ValueError, RecursionError):
-            async with asyncio.timeout(5):
-                body = json.loads((await _read(response, MAX_ERROR_BYTES))[:MAX_ERROR_BYTES])
-            if isinstance(body, dict):
-                detail = self._tidy(body.get("detail"))
-        detail = detail or "The result of this request is gone."
-        return AniwaffleError(
-            f"{detail} The message may already have been charged. (HTTP 410)", 410
-        )
 
     def _tidy(self, value: Any, pattern: str | None = None) -> str:
         """Return a text of the API that is safe to show and to log, or "" if it is not."""

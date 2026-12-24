@@ -98,8 +98,11 @@
     "wrong_tag": {
       "message": "Aniwaffle could not speak this message. Check the tag {tag}: close every tag you open, the last one first, with words between."
     },
-    "tags_late": {
-      "message": "Aniwaffle stopped in the middle of this message. The part already sent may have been charged. {detail}"
+    "too_many_tags_late": {
+      "message": "Aniwaffle stopped in the middle of this message: more than {limit} tags are open at the same time. The part already sent may have been charged."
+    },
+    "wrong_tag_late": {
+      "message": "Aniwaffle stopped in the middle of this message. Check the tag {tag}: close every tag you open, the last one first, with words between. The part already sent may have been charged."
     },
     "stopped": {
       "message": "Aniwaffle was removed or its settings changed while it was speaking."

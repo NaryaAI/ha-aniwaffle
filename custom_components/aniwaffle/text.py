@@ -104,9 +104,9 @@ async def async_requests(hass: HomeAssistant, message: AsyncIterable[str]) -> As
                     if not number:
                         raise
                     raise TagError(
-                        "tags_late",
+                        f"{err.key}_late",
                         f"{err}. The part already sent may have been charged",
-                        detail=str(err),
+                        **err.placeholders,
                     ) from err
                 continue
             await asyncio.sleep(0)

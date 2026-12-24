@@ -458,7 +458,8 @@ async def test_late_wrong_tag_names_the_charge(
         more.set()
         with pytest.raises(HomeAssistantError, match="may have been charged") as error:
             await anext(audio.data_gen)
-    assert error.value.translation_key == "tags_late"
+    assert error.value.translation_key == "wrong_tag_late"
+    assert error.value.translation_placeholders == {"tag": "</sad>"}
     assert len(api.mock_calls) == 1
 
 
