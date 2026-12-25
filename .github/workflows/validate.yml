@@ -7,14 +7,14 @@ permissions: {}
 
 jobs:
   hacs:
-    runs-on: self-hosted
+    runs-on: oneoff
     steps:
       - uses: hacs/action@main
         with:
           category: integration
 
   hassfest:
-    runs-on: self-hosted
+    runs-on: oneoff
     permissions:
       contents: read
     steps:
